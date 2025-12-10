@@ -6,4 +6,4 @@ import subprocess as sp
 #WRITE COMMAND LINES
 def write_command(command):
     result = sp.run(command, shell=True, check=True, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
-    print(result.stdout) #Returns output
+    print(f"\033[1m{result.stdout}\033[0m")

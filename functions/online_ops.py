@@ -2,38 +2,19 @@ import requests
 import wikipedia
 import pywhatkit as kit
 from email.message import EmailMessage
+from functions.other_functions import take_user_input, greet_user, speak
 import smtplib
 from decouple import config
 import webbrowser
 import sys
 import pyttsx3
 import re
-import slugify
+from slugify import slugify
+from bs4 import BeautifulSoup
+import time
+import os
+import datetime
 ######################
-##Redefines speak#####
-##See function in other_functions too##
-
-#Gets me a list of voices in espeak
-engine = pyttsx3.init('espeak')
-voices = engine.getProperty('voices')
-
-# Set Rate
-engine.setProperty('rate', 160)
-
-# Set Volume
-engine.setProperty('volume', 1.0)
-
-##text to speech conversion##
-
-def speak(text):
-    """Used to speak whactever text is passed to it"""
-    print(text)
-    engine.say(text)
-    #Forces speak to wait for command queue to clear
-    engine.runAndWait()
-
-#######################
-########################
 
 ################
 ##SOUND EFFECTS#
@@ -93,38 +74,31 @@ def search_on_wikipedia(query):
 ################
 
 def play_on_youtube(video):
-    #The url it initially gives us is a little funky, so we have to trim it
     #Uses pywhatkit as kit and searches for most appropriate video based on my query
-    result_url = kit.playonyt(video)
-    #Looks for other valid urls (reg expressions)
-    youtube_url = result_url.search(r'(https://www.youtube.com/watch\?v=[\w-]+)', result_url)
-    # Check if a valid URL was found
-    if youtube_url:
-        trimmed_url = youtube_url.group(0)
-        print("Trimmed URL:", trimmed_url)
-    else:
-        print("No valid YouTube URL found.")
+    #kit.playonyt() directly opens YouTube in the browser
+    kit.playonyt(video)
+    speak(f"Playing {video} on YouTube")
 
 ###############
 ##GOOGLING#####
 ###############
 
 def search_on_google(query):
-    #Uses pywhatkit as kit to google my query in text form
-    kit.search(query)
-    
     #Gives us url for google
     search_url = f"https://www.google.com/search?q={query}"
-    
+
     #Linux path to firefox
     firefox_path = "/usr/bin/firefox"
 
-    #This will try to open the same url but on firefox
+    #This will try to open the url in firefox
     try:
         webbrowser.get(f"{firefox_path} %s").open(search_url)
+        speak(f"Searching for {query} on Google")
     except webbrowser.Error as e:
         print(f"Error opening Firefox: {e}")
-
+        #Fallback to default browser
+        webbrowser.open(search_url)
+        speak(f"Searching for {query} on Google")
 
 ##############
 ##EMAILS######
@@ -136,7 +110,12 @@ PASSWORD = config("PASSWORD")
 # We give the function the recipient's email address, the name of the email and the email itself
 def send_email(receiver_address, subject, message):
     try:
-        #Tries to use EmailMessage() function to do this
+        # Make sure EMAIL and PASSWORD are defined
+        if not EMAIL or not PASSWORD:
+            print("Email credentials not found. Check your .env file.")
+            return False
+            
+        # Tries to use EmailMessage() function to do this
         email = EmailMessage()
         email['To'] = receiver_address
         email["Subject"] = subject
@@ -144,13 +123,13 @@ def send_email(receiver_address, subject, message):
         email.set_content(message)
         s = smtplib.SMTP("smtp.gmail.com", 587)
         s.starttls()
-        #It will demand a login (EMAIL and PASSWORD can be found in .env file)
+        # It will demand a login (EMAIL and PASSWORD can be found in .env file)
         s.login(EMAIL, PASSWORD)
         s.send_message(email)
         s.close()
         return True
     except Exception as e:
-        print(e)
+        print(f"Error sending email: {e}")
         return False
 
 ############
@@ -230,7 +209,6 @@ def get_trending_movies():
 #RANDOM JOKES#
 ##############
 
-#We don't even need an API, we can just pull jokes from this website with a GET request
 def get_random_joke():
     headers = {
         'Accept': 'application/json'
@@ -238,35 +216,237 @@ def get_random_joke():
     res = requests.get("https://icanhazdadjoke.com/", headers=headers).json()
     return res["joke"]
 
-
 ###############
 #RANDOM ADVICE#
 ###############
 
-#We don't need an API, same as jokes
+
 def get_random_advice():
     res = requests.get("https://api.adviceslip.com/advice").json()
     return res['slip']['advice']
-
 
 
 ###############
 #BOOK READING##
 ###############
 
-#This is riddled with error
-def read_book(query):
-    def download_file(url):
-        response = requests.get(url)
-        if "content-disposition" in response.headers:
-            content_disposition = response.headers["content-disposition"]
-            filename = content_disposition.split("filename=")[1]
-        else:
-            filename = url.split("/")[-1]
-        with open(filename, mode="wb") as file:
-            file.write(response.content)
-        print(f"Downloaded File {filename}")
+#Polishes up text and toc, returns toc
+def get_toc(book, author):
+    #Turns input into url format
+    author = slugify(author)
+    book = slugify(book)
 
-    download_file()
+    ###DOWNLOADED LIST OF ALL EBOOKS ON WEBPAGE
+    with open("urls.txt", "r") as urls:
+        lines = [line.strip() for line in urls]
+        for url in lines:
+            found_author = url.find(author)
+            found_book = url.find(book)
+            #If the given book name and author are in one of the urls, pull down that url
+            if found_author != -1 and found_book != -1:
+                #Gets Ugly HTML Text
+                r = requests.get(url, timeout=1) 
+                soup = (BeautifulSoup(r.content, 'html.parser'))
+                ########################
+                #Gets Table of Contents#
+                ########################
+                def table_of_contents(book):
+                    nav_list = []
+                    for nav in book.find_all('nav'):
+                        nav_list.append(nav)
+                    nav_list.pop(0)
+                    toc = nav_list[0]
+                    chapter_list = str(toc).split('li')
+                    chapter_list[:4] = []
+                    chapter_list[-6:] = []
+                    return chapter_list
+                raw_toc = table_of_contents(soup)
+                
+                #Polishes TOC
+                FINAL_TOC = []
+                for chapter_name in raw_toc:
+                    chapter_name = re.sub('"#((.)+)"','',chapter_name)
+                    chapter_name = chapter_name.replace('</a>', '')
+                    chapter_name = re.sub('(\/(ol))|(\/)','',chapter_name)
+                    chapter_name = re.sub("(<(|\/)([a-zA-Z0-9]|:|=|\"|\.|-| ){2,}(>|))","",chapter_name)
+                    chapter_name = chapter_name.replace(">\n<a href=", "")
+                    chapter_name = chapter_name.replace("a epubtype='z3998roman' href=","")
+                    chapter_name = chapter_name.replace("</a>\n</", "")
+                    chapter_name = chapter_name.replace('span epub:type="z3998:roman"', "")
+                    chapter_name = chapter_name.replace('</span>', '')
+                    chapter_name = chapter_name.replace('>', '')
+                    chapter_name = chapter_name.replace('<', '')
+                    chapter_name = re.sub(':','',chapter_name) #Removes :
+                    chapter_name = re.sub('Book |Chapter |Part ','',chapter_name)
+                    if chapter_name == "" or chapter_name == "\n":
+                        raw_toc.remove(chapter_name)
+                for chapter_name in raw_toc:
+                    print("Chapter Name: {}".format(chapter_name))
+
+                    chapter_name = list(chapter_name)
+                    chapter_name.remove(chapter_name[-1]) #Removes last character (extra "a")
+                    text_name = ''
+                    for letter in chapter_name:
+                        text_name += letter
+
+                    FINAL_TOC.append(text_name)
+
+                return FINAL_TOC
 
 
+def read_book(book, author):
+
+    try:
+
+        ###########################################
+        #Splits book by chapters and polishes text#
+        ###########################################
+        
+        chapters = []
+        text_chapters = []
+        for chapter in str(soup).split('id='):
+            chapters.append(chapter)
+
+        #Cleans up text
+        def clean_up(chapter_list, text_chapters):
+            chapter_list[-2:] = []
+            chapter_list[0:4] = []
+            
+            for chapter in chapter_list:
+                chapter = chapter.replace('<p epub:type="title">',' ')
+                chapter = re.sub("(<(|\/)([a-zA-Z0-9]|:|=|\"|\.|-| ){2,}(>|))","",chapter)              #Deletes epub:type and <>s (not <p> or <(/)section>)
+                chapter = re.sub("(<(/)([a-zA-z]{1,})>)","",chapter)                                    #Deletes ALL </> s
+                chapter = re.sub("(\\n)|(\\u2060—)","",chapter)                                         #Deletes \n and \u2060 
+                chapter = re.sub("/>","",chapter)                                                       #Deletes />
+                chapter = re.sub('"(book|chapter|part)((-([0-9]{1,}))+)"', '', chapter)                 #Deletes "book/chapter/part-#"
+                chapter = re.sub('(#note-[0-9]")|("noteref-[0-9]">[0-9])', '', chapter)                 #Deletes note references
+                chapter = re.sub('"(.*)">','',chapter)                                                  #Deletes ""htmls
+
+                
+                #GRAMMAR#
+                chapter = re.sub(',( *)',', ',chapter)                                                  #Puts proper spaces at ,
+                chapter = re.sub('(\.)( *)','. ',chapter)                                               #Puts proper spaces at .
+                chapter = re.sub(':( *)',': ',chapter)                                                  #Puts proper spaces at :
+                chapter = re.sub(';( *)','; ',chapter)
+                chapter = re.sub('([a-z])([A-Z])', r'\1 \2',chapter)                                    #Puts spaces between normal words
+                text_chapters.append(chapter)
+
+            chapter_list.pop(0)
+        clean_up(chapters, text_chapters)
+
+        #Removes Chapters that don't show up in TOC (TOC of actual chapters)
+        FINAL_CHAPTERS = []
+        for chapter in text_chapters:
+            for chapter_name in FINAL_TOC:
+                found = re.search(chapter_name, chapter)
+                if found != None:
+                    FINAL_CHAPTERS.append(chapter)
+        
+        #Detects identical chapters and removes all later occurences
+        for chapter in FINAL_CHAPTERS:
+            identical_chapters = []
+            for same_chapter in FINAL_CHAPTERS[(FINAL_CHAPTERS.index(chapter) + 1):]:
+                if same_chapter == chapter:
+                    FINAL_CHAPTERS.remove(same_chapter)
+
+        #Clear screen function
+        def clear():
+            os.system('cls' if os.name == 'nt' else 'clear')
+
+        #################################
+        #KEYBOARD COMMANDS FUNCTION!!!###
+        #################################
+
+        def take_command():
+            from inputimeout import inputimeout, TimeoutOccurred
+            try:
+                prompt = inputimeout(prompt=" ",timeout=3)
+                command = prompt
+                return command
+            except TimeoutOccurred:
+                print("")
+        
+
+        #################################
+        #Read Book Function (finally!!!)#
+        #################################
+                    
+        def speak_book(FINAL_CHAPTERS):
+            chapters_skipped = 0
+            sentences_read = []
+            keep_reading = True
+            while keep_reading == True:
+                for chapter in FINAL_CHAPTERS[(int(int(book_section) - 1)):]:
+                    #Skips short chapters like part names
+                    if len(chapter) <= 50:
+                        FINAL_CHAPTERS.remove(chapter)
+                        #chapters_skipped += 1
+                        continue
+                    else:
+                        paragraphs = chapter.split('<p>')
+                        for paragraph in paragraphs:
+                            sentences = paragraph.split('. ')
+                            
+                            #Speaks sentence, giving 1 second for COMMAND
+                            for sentence in sentences:
+                                speak(sentence)
+                                sentences_read.append(sentence)
+                                
+                                cmd = take_command()
+                                if cmd == 'rewind' and len(sentences_read) > 1:
+                                    prev_sentences = [i for i in reversed(sentences_read)]
+                                    prev_sentence = prev_sentences[1]  # Get previous sentence
+                                    clear()
+                                    speak(prev_sentence)
+                                    time.sleep(1)  # Give time to read the previous sentence
+                                    speak(sentence)  # Print current sentence again
+                                if cmd == 'pause':
+                                    decision = input("Do you want to ('stop') or ('proceed')? ")
+                                    if decision.lower() == 'stop':
+                                        keep_reading = False
+                                        break
+                                        return
+                                    else:
+                                        keep_going = input("Input when ready to proceed")
+                               # if cmd == 'skip': #Skip a chapter
+                                else:
+                                    clear()
+                            
+                        
+                        #Recites Chapter #
+                        proceed = input("End of Chapter {}. Would you like to keep reading? ".format(str(FINAL_CHAPTERS.index(chapter) - chapters_skipped + 1)))
+
+                        if proceed == 'no':
+                            return proceed
+                            break
+
+        speak_book(FINAL_CHAPTERS)
+                
+    except requests.exceptions.HTTPError as errh: 
+        print("Error")
+
+
+######################
+##CALENDAR/REMINDERS##
+######################
+
+def calendar():
+    #Gets list of present + future dates
+    month_list = ['January','February','March','April','May','June','July','August','September','October','November','December']
+    month_lengths = [31,28,31,30,31,30,31,31,30,31,30,31]
+    
+    this_minute = datetime.now().minute
+    this_hour = datetime.now().hour
+    this_day = datetime.now().day
+    
+    this_month = datetime.now().month
+    this_month = month_list[int(month) - 1]
+
+    this_year = datetime.now().year
+    
+    if (int(year) - 2000) % 4 == 0:
+        if year % 100 != 0 or (year % 100 == 0 and year % 400 == 0):
+            month_lengths[1] = 29
+
+
+    
